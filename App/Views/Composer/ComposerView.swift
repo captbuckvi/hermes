@@ -18,6 +18,8 @@ struct ComposerView: View {
     @AppStorage(PreferenceKey.sendWithReturn) private var sendWithReturn = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    /// A VoiceOver dictation send waiting out its grace period (round 3, item 6).
+    @State private var pendingDictationSend: Task<Void, Never>?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -822,6 +824,7 @@ struct ComposerView: View {
     // MARK: Dictation
 
     private func startDictation() {
+        cancelDictationSend()
         // Typing carries on while the words come in.
         field.beginDictation()
         dictation.contextualStrings = SpeechVocabulary.words(workspace: workspace, conversation: conversation)
@@ -839,11 +842,36 @@ struct ComposerView: View {
             let words = await dictation.finish()
             field.endDictation(words)
             if sending, voiceOverEnabled, conversation.hasDraftText {
-                conversation.send()
+                scheduleDictationSend()
             } else {
                 focused.wrappedValue = true
             }
         }
+    }
+
+    /// The grace period (round 3, item 6): a dictation pause can end the session
+    /// mid-thought, and an instant send ships the fragment — the app once sent Buck
+    /// only the words "Remember that". So the send waits a short beat, and fires
+    /// only if the draft is still exactly what was dictated. Dictating again
+    /// cancels it (`startDictation`); editing the words or sending by hand leaves
+    /// the text changed or the draft cleared, so the send quietly does not happen
+    /// (which also rules out a double send after a manual one).
+    private func scheduleDictationSend() {
+        pendingDictationSend?.cancel()
+        let dictatedText = conversation.draft
+        focused.wrappedValue = true
+        pendingDictationSend = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            if conversation.hasDraftText, conversation.draft == dictatedText {
+                conversation.send()
+            }
+        }
+    }
+
+    private func cancelDictationSend() {
+        pendingDictationSend?.cancel()
+        pendingDictationSend = nil
     }
 
     /// Another language: what was heard stays, and listening starts again in the new one.
@@ -856,6 +884,7 @@ struct ComposerView: View {
     }
 
     private func cancelDictation() {
+        cancelDictationSend()
         dictation.cancel()
         field.cancelDictation()
     }
@@ -863,6 +892,7 @@ struct ComposerView: View {
     // MARK: Voice messages
 
     private func startRecording() {
+        cancelDictationSend()
         if dictation.isActive { finishDictation(sending: false) }
         focused.wrappedValue = false
         recorder.contextualStrings = SpeechVocabulary.words(workspace: workspace, conversation: conversation)
@@ -1161,6 +1191,7 @@ private struct TrailingButton: View {
     let conversation: ConversationModel
     let isOffline: Bool
     var onVoiceMode: (() -> Void)?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
     private enum Mode { case voice, send, stop }
 
@@ -1245,6 +1276,11 @@ private struct TrailingButton: View {
         .keyboardShortcut(mode == .send && !conversation.isWorking ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .accessibilityLabel(mode == .stop ? "Stop" : mode == .send ? (conversation.canSteerHelper ? "Send to helper" : conversation.isWorking || conversation.canQueue ? sendLabel : "Send") : "Talk")
         .help(mode == .stop ? "Stop (⌘.)" : mode == .send ? "Send (⌘↩)" : "Talk (⌥⌘V)")
+        // Round 3, item 7: with VoiceOver on, Send leaves the swipe order — dictation
+        // sends itself after its grace period, and Return sends — while the button
+        // stays on screen for sighted users. Talk and Stop stay reachable: they are
+        // how a VoiceOver user starts dictation and halts a turn.
+        .accessibilityHidden(voiceOverEnabled && mode == .send)
     }
 }
 
