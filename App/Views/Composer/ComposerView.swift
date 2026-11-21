@@ -1276,11 +1276,11 @@ private struct TrailingButton: View {
         .keyboardShortcut(mode == .send && !conversation.isWorking ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .accessibilityLabel(mode == .stop ? "Stop" : mode == .send ? (conversation.canSteerHelper ? "Send to helper" : conversation.isWorking || conversation.canQueue ? sendLabel : "Send") : "Talk")
         .help(mode == .stop ? "Stop (⌘.)" : mode == .send ? "Send (⌘↩)" : "Talk (⌥⌘V)")
-        // Round 3, item 7: with VoiceOver on, Send leaves the swipe order — dictation
-        // sends itself after its grace period, and Return sends — while the button
-        // stays on screen for sighted users. Talk and Stop stay reachable: they are
-        // how a VoiceOver user starts dictation and halts a turn.
-        .accessibilityHidden(voiceOverEnabled && mode == .send)
+        // Round 4 (2026-11-21): Send STAYS in the VoiceOver swipe order. Round 3
+        // item 7 hid it, betting on in-app dictation auto-send — but Buck dictates
+        // with the iOS keyboard, which only fills the field, and Return inserts a
+        // newline, so keyboard-dictated text had no reachable way to send. Field
+        // test proved it; the button stays reachable for everyone.
     }
 }
 
